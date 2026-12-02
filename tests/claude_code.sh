@@ -81,8 +81,8 @@ body_no_session='{
 reset_case
 body "$body_no_session"
 stale_cache '64% 1:23 | 88% 0d5h'
-assert_equal "$(render)" 'CC 0% 0:00 | 0% 6d20h'
-pass 'null five_hour is a valid reply, not an error that pins the stale cache'
+assert_equal "$(render)" 'CC 0% 6d20h'
+pass 'a missing session meter is omitted, and does not pin the stale cache'
 
 reset_case
 body '{
@@ -91,11 +91,11 @@ body '{
 	"limits": [
 		{"kind": "session", "group": "session", "percent": 42, "percent_precise": 42.7, "resets_at": "2026-12-02T15:00:00Z", "is_active": false},
 		{"kind": "weekly_scoped", "group": "weekly", "percent": 90, "resets_at": "2026-12-09T09:00:00Z", "is_active": true},
-		{"kind": "weekly_all", "group": "weekly", "percent": 17, "resets_at": "2026-12-09T09:00:00Z", "is_active": false}
+		{"kind": "weekly_all", "group": "weekly", "percent": 1, "percent_precise": 0.6, "resets_at": "2026-12-09T09:00:00Z", "is_active": false}
 	]
 }'
-assert_equal "$(render)" 'CC 42% 3:00 | 17% 6d21h'
-pass 'limits[] rows win over the legacy objects and are classified by kind'
+assert_equal "$(render)" 'CC 42% 3:00 | 1% 6d21h'
+pass 'limits[] rows win over the legacy objects, by kind, using the whole-number percent'
 
 reset_case
 body '{"five_hour": {"utilization": 33.3, "resets_at": "2026-12-02T15:00:00Z"}, "seven_day": {"utilization": 55, "resets_at": "2026-12-09T09:00:00Z"}}'
@@ -103,9 +103,14 @@ assert_equal "$(render)" 'CC 33% 3:00 | 55% 6d21h'
 pass 'a reply without limits[] falls back to five_hour/seven_day'
 
 reset_case
+body '{"five_hour": null, "seven_day": {"utilization": 55, "resets_at": "2026-12-09T09:00:00Z"}}'
+assert_equal "$(render)" 'CC 55% 6d21h'
+pass 'a null legacy five_hour is omitted too'
+
+reset_case
 body '{"five_hour": null, "seven_day": null, "limits": []}'
-assert_equal "$(render)" 'CC 0% 0:00 | 0% 0h'
-pass 'no meters at all render as zero'
+assert_equal "$(render)" ''
+pass 'a reply with no meters at all renders nothing'
 
 for bad in '{"type": "error", "error": {"type": "rate_limit_error"}}' 'not json' ''; do
 	reset_case
