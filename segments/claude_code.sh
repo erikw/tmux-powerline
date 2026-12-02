@@ -274,12 +274,31 @@ __claude_code_usage_windows() {
 			--header "anthropic-beta: oauth-2025-04-20" \
 			--header "User-Agent: tmux-powerline")"
 
-		# Bail (keep cache) if the response is not the expected shape, e.g. on
-		# a 401 from an expired token or a transient error.
-		if ! echo "$usage" | jq -e '.five_hour' >/dev/null 2>&1; then
+		# Normalize the response into "session_pct<US>session_reset<US>
+		# weekly_pct<US>weekly_reset" (US = \x1f; a whitespace IFS like tab would
+		# collapse an empty reset field and shift the rest). The server's
+		# authoritative meters are the limits[] rows, classified by .kind
+		# ("session", "weekly_all", "weekly_scoped", ...); the
+		# older top-level five_hour/seven_day objects are only a fallback for a
+		# server that sends no rows. A window with no activity (e.g. no 5-hour
+		# session open) has no row / a null object, which is valid and renders as
+		# 0%. Anything that is neither shape (a 401 from an expired token, a
+		# transient error) makes jq fail, and we bail keeping the cache.
+		local fields
+		fields="$(echo "$usage" | jq -er '
+			select(type == "object" and (has("limits") or has("five_hour") or has("seven_day")))
+			| def row($k): [(.limits // [])[] | select(.kind == $k)] | first;
+			  def pct($k; $legacy): (row($k) | .percent_precise // .percent) // $legacy.utilization // 0 | floor;
+			  def reset($k; $legacy): (row($k).resets_at // $legacy.resets_at // "");
+			  [pct("session"; .five_hour), reset("session"; .five_hour),
+			   pct("weekly_all"; .seven_day), reset("weekly_all"; .seven_day)]
+			| map(tostring) | join("\u001f")' 2>/dev/null)"
+		if [ -z "$fields" ]; then
 			[ -f "$tmp_file" ] && cat "$tmp_file"
 			return 0
 		fi
+		local session_pct session_reset weekly_pct weekly_reset
+		IFS=$'\x1f' read -r session_pct session_reset weekly_pct weekly_reset <<<"$fields"
 
 		# Build one token per window, joining each percentage to its own time-left
 		# with TIME_JOINER, so "10% 3:48" stays together; windows are joined with
@@ -289,11 +308,11 @@ __claude_code_usage_windows() {
 		# Session window: percentage and 5-hour time-left.
 		group=""
 		if tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_SESSION"; then
-			group="$(echo "$usage" | jq -r '"\(.five_hour.utilization // 0 | floor)%"')"
+			group="${session_pct}%"
 		fi
 		if tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_SESSION_TIME"; then
 			local session_seconds session_time
-			session_seconds="$(tp_seconds_until_iso8601 "$(echo "$usage" | jq -r '.five_hour.resets_at // empty')")"
+			session_seconds="$(tp_seconds_until_iso8601 "$session_reset")"
 			session_time="${TMUX_POWERLINE_SEG_CLAUDE_CODE_SESSION_TIME_SYMBOL}$(tp_seconds_to_hm "$session_seconds")"
 			[ -n "$group" ] && group="${group}${joiner}${session_time}" || group="$session_time"
 		fi
@@ -302,11 +321,11 @@ __claude_code_usage_windows() {
 		# Weekly window: percentage and 7-day time-left.
 		group=""
 		if tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_WEEKLY"; then
-			group="$(echo "$usage" | jq -r '"\(.seven_day.utilization // 0 | floor)%"')"
+			group="${weekly_pct}%"
 		fi
 		if tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_WEEKLY_TIME"; then
 			local weekly_seconds weekly_time
-			weekly_seconds="$(tp_seconds_until_iso8601 "$(echo "$usage" | jq -r '.seven_day.resets_at // empty')")"
+			weekly_seconds="$(tp_seconds_until_iso8601 "$weekly_reset")"
 			weekly_time="${TMUX_POWERLINE_SEG_CLAUDE_CODE_WEEKLY_TIME_SYMBOL}$(tp_seconds_to_dh "$weekly_seconds")"
 			[ -n "$group" ] && group="${group}${joiner}${weekly_time}" || group="$weekly_time"
 		fi
