@@ -276,23 +276,30 @@ __claude_code_usage_windows() {
 
 		# Normalize the response into "session_pct<US>session_reset<US>
 		# weekly_pct<US>weekly_reset" (US = \x1f; a whitespace IFS like tab would
-		# collapse an empty reset field and shift the rest). The server's
-		# authoritative meters are the limits[] rows, classified by .kind
-		# ("session", "weekly_all", "weekly_scoped", ...); the
-		# older top-level five_hour/seven_day objects are only a fallback for a
-		# server that sends no rows. A window with no activity (e.g. no 5-hour
-		# session open) has no row / a null object, which is valid and renders as
-		# 0%. Anything that is neither shape (a 401 from an expired token, a
-		# transient error) makes jq fail, and we bail keeping the cache.
+		# collapse an empty field and shift the rest). The server's authoritative
+		# meters are the limits[] rows, classified by .kind ("session",
+		# "weekly_all", "weekly_scoped", ...); the older top-level
+		# five_hour/seven_day objects are only used when the reply carries no
+		# limits[] array at all (a server that predates it). The percentage is
+		# the row's whole-number .percent, as Claude Code's /usage shows it
+		# (flooring .percent_precise can read 1 lower). A meter the server does
+		# not send (e.g. no 5-hour session meter on some plans) yields empty
+		# fields, and that window is omitted, as /usage omits it. Anything that
+		# is neither shape (a 401 from an expired token, a transient error)
+		# makes jq fail, and we bail keeping the cache.
 		local fields
 		fields="$(echo "$usage" | jq -er '
 			select(type == "object" and (has("limits") or has("five_hour") or has("seven_day")))
-			| def row($k): [(.limits // [])[] | select(.kind == $k)] | first;
-			  def pct($k; $legacy): (row($k) | .percent_precise // .percent) // $legacy.utilization // 0 | floor;
-			  def reset($k; $legacy): (row($k).resets_at // $legacy.resets_at // "");
-			  [pct("session"; .five_hour), reset("session"; .five_hour),
-			   pct("weekly_all"; .seven_day), reset("weekly_all"; .seven_day)]
-			| map(tostring) | join("\u001f")' 2>/dev/null)"
+			| def meter($k; $legacy):
+				if (.limits | type) == "array" then
+					[.limits[] | select(.kind == $k)] | first
+					| if . == null then null else {p: (.percent // .percent_precise), r: .resets_at} end
+				else
+					$legacy | if . == null then null else {p: .utilization, r: .resets_at} end
+				end
+				| if . == null or .p == null then ["", ""] else [(.p | floor | tostring), (.r // "")] end;
+			  meter("session"; .five_hour) + meter("weekly_all"; .seven_day)
+			| join("\u001f")' 2>/dev/null)"
 		if [ -z "$fields" ]; then
 			[ -f "$tmp_file" ] && cat "$tmp_file"
 			return 0
@@ -305,12 +312,13 @@ __claude_code_usage_windows() {
 		# the looser SEPARATOR below.
 		local parts=() group joiner="$TMUX_POWERLINE_SEG_CLAUDE_CODE_TIME_JOINER"
 
-		# Session window: percentage and 5-hour time-left.
+		# Session window: percentage and 5-hour time-left (omitted entirely when
+		# the server sends no session meter).
 		group=""
-		if tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_SESSION"; then
+		if [ -n "$session_pct" ] && tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_SESSION"; then
 			group="${session_pct}%"
 		fi
-		if tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_SESSION_TIME"; then
+		if [ -n "$session_pct" ] && tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_SESSION_TIME"; then
 			local session_seconds session_time
 			session_seconds="$(tp_seconds_until_iso8601 "$session_reset")"
 			session_time="${TMUX_POWERLINE_SEG_CLAUDE_CODE_SESSION_TIME_SYMBOL}$(tp_seconds_to_hm "$session_seconds")"
@@ -318,12 +326,13 @@ __claude_code_usage_windows() {
 		fi
 		[ -n "$group" ] && parts+=("$group")
 
-		# Weekly window: percentage and 7-day time-left.
+		# Weekly window: percentage and 7-day time-left (omitted entirely when
+		# the server sends no weekly meter).
 		group=""
-		if tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_WEEKLY"; then
+		if [ -n "$weekly_pct" ] && tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_WEEKLY"; then
 			group="${weekly_pct}%"
 		fi
-		if tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_WEEKLY_TIME"; then
+		if [ -n "$weekly_pct" ] && tp_is_flag_enabled "$TMUX_POWERLINE_SEG_CLAUDE_CODE_SHOW_WEEKLY_TIME"; then
 			local weekly_seconds weekly_time
 			weekly_seconds="$(tp_seconds_until_iso8601 "$weekly_reset")"
 			weekly_time="${TMUX_POWERLINE_SEG_CLAUDE_CODE_WEEKLY_TIME_SYMBOL}$(tp_seconds_to_dh "$weekly_seconds")"
