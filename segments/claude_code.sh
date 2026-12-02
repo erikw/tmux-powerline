@@ -301,7 +301,12 @@ __claude_code_usage_windows() {
 			  meter("session"; .five_hour) + meter("weekly_all"; .seven_day)
 			| join("\u001f")' 2>/dev/null)"
 		if [ -z "$fields" ]; then
-			[ -f "$tmp_file" ] && cat "$tmp_file"
+			# Back off: refresh the cache's mtime (creating it empty if missing)
+			# so the next attempt waits UPDATE_INTERVAL. Otherwise the stale cache
+			# stays expired and every status redraw retries -- on a 429 that keeps
+			# the rate limit from ever lifting.
+			touch "$tmp_file"
+			cat "$tmp_file"
 			return 0
 		fi
 		local session_pct session_reset weekly_pct weekly_reset

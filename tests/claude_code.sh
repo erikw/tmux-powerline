@@ -23,7 +23,7 @@ printf '%s\n' '{"claudeAiOauth":{"accessToken":"test-token"}}' >"$test_dir/crede
 cat >"$test_dir/bin/date" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = +%s ]; then
-	printf '%s\n' 1796212800
+	printf '%s\n' "${CC_TEST_NOW:-1796212800}"
 else
 	exec "$CC_TEST_REAL_DATE" "$@"
 fi
@@ -119,6 +119,25 @@ for bad in '{"type": "error", "error": {"type": "rate_limit_error"}}' 'not json'
 	assert_equal "$(render)" 'CC 12% 1:00 | 34% 2d3h'
 done
 pass 'error, garbage and empty replies keep the cached value'
+
+# The backoff is measured against the cache file's real mtime, so run on the
+# real clock here (CC_TEST_NOW) and step it past UPDATE_INTERVAL by hand.
+requests() { if [ -f "$test_dir/requests" ]; then wc -l <"$test_dir/requests" | tr -d ' '; else echo 0; fi; }
+real_now=$("$CC_TEST_REAL_DATE" +%s)
+for cached in yes no; do
+	reset_case
+	body '{"type": "error", "error": {"type": "rate_limit_error"}}'
+	[ "$cached" = yes ] && stale_cache '12% 1:00 | 34% 2d3h'
+	export CC_TEST_NOW=$real_now
+	render >/dev/null
+	render >/dev/null
+	assert_equal "$(requests)" 1
+	export CC_TEST_NOW=$((real_now + 301))
+	render >/dev/null
+	assert_equal "$(requests)" 2
+	unset CC_TEST_NOW
+done
+pass 'a failed fetch backs off for UPDATE_INTERVAL instead of retrying every redraw'
 
 reset_case
 body "$body_no_session"
